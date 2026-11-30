@@ -22,14 +22,9 @@ class Settings(BaseSettings):
     forecast_horizon_days: int = Field(default=30, gt=0)
     currency: str = "USD"
 
-    sample_data_dir: Path = Path("data/sample")
-
     slack_webhook_url: str | None = None
     alert_throttle_path: Path | None = None
     alert_throttle_ttl_seconds: float = Field(default=86400.0, gt=0)
-
-    aws_s3_endpoint_url: str | None = None
-    aws_cur_bucket: str | None = None
 
 
 def get_settings() -> Settings:
