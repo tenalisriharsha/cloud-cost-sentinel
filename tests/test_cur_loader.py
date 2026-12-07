@@ -105,5 +105,6 @@ def test_negative_cost_in_source_file_is_rejected(tmp_path):
     bad_csv.write_text(
         CUR_HEADER + "111122223333,AmazonEC2,BoxUsage:t3.medium,us-east-1,2026-08-01T00:00:00Z,-5.00,USD\n"
     )
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValueError, match="line 2") as exc_info:
         load_cost_records(bad_csv)
+    assert isinstance(exc_info.value.__cause__, ValidationError)
