@@ -13,6 +13,7 @@ from typing import Iterable
 
 import pandas as pd
 from dateutil import parser as date_parser
+from pydantic import ValidationError
 
 from cloud_cost_sentinel.models import CostRecord
 
@@ -53,7 +54,10 @@ def parse_cur_rows(fieldnames: Iterable[str] | None, rows: Iterable[dict[str, st
             mapped["unblended_cost"] = float(mapped["unblended_cost"])
         except ValueError as exc:
             raise ValueError(f"CUR row on line {line_number} has an invalid unblended cost: {exc}") from exc
-        records.append(CostRecord(**mapped))
+        try:
+            records.append(CostRecord(**mapped))
+        except ValidationError as exc:
+            raise ValueError(f"CUR row on line {line_number} is invalid: {exc}") from exc
     return records
 
 
