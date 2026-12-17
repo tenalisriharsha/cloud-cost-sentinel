@@ -1,3 +1,4 @@
+import codecs
 from datetime import date
 from pathlib import Path
 
@@ -77,10 +78,33 @@ def test_unparseable_usage_date_raises_value_error_naming_the_line(tmp_path):
         load_cost_records(bad_csv)
 
 
+def test_blank_unblended_cost_raises_value_error_naming_the_line(tmp_path):
+    bad_csv = tmp_path / "blank_cost.csv"
+    bad_csv.write_text(
+        CUR_HEADER
+        + "111122223333,AmazonEC2,BoxUsage:t3.medium,us-east-1,2026-08-01T00:00:00Z,1.00,USD\n"
+        + "111122223333,AmazonEC2,BoxUsage:t3.medium,us-east-1,2026-08-01T00:00:00Z,,USD\n"
+    )
+    with pytest.raises(ValueError, match="line 3"):
+        load_cost_records(bad_csv)
+
+
+def test_cur_file_with_utf8_bom_loads_same_records_as_without(tmp_path):
+    bom_csv = tmp_path / "bom.csv"
+    bom_csv.write_bytes(codecs.BOM_UTF8 + SAMPLE_CUR_PATH.read_bytes())
+
+    records_with_bom = load_cost_records(bom_csv)
+    records_without_bom = load_cost_records(SAMPLE_CUR_PATH)
+
+    assert len(records_with_bom) > 0
+    assert records_with_bom == records_without_bom
+
+
 def test_negative_cost_in_source_file_is_rejected(tmp_path):
     bad_csv = tmp_path / "negative.csv"
     bad_csv.write_text(
         CUR_HEADER + "111122223333,AmazonEC2,BoxUsage:t3.medium,us-east-1,2026-08-01T00:00:00Z,-5.00,USD\n"
     )
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValueError, match="line 2") as exc_info:
         load_cost_records(bad_csv)
+    assert isinstance(exc_info.value.__cause__, ValidationError)

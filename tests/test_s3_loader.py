@@ -1,9 +1,11 @@
+import codecs
 from datetime import date
 from pathlib import Path
 
 import boto3
 import pandas as pd
 import pytest
+from botocore.exceptions import ClientError, EndpointConnectionError, NoCredentialsError
 from moto import mock_aws
 
 from cloud_cost_sentinel.ingestion.s3_loader import (
@@ -48,6 +50,44 @@ def test_load_cost_records_from_s3_missing_key_raises(s3_bucket_with_sample_cur)
         load_cost_records_from_s3(BUCKET, "does/not/exist.csv")
 
 
+def test_load_cost_records_from_s3_missing_key_raises_readable_domain_error(s3_bucket_with_sample_cur):
+    """A missing S3 object must surface as a clear domain error, not a raw boto exception (issue #7)."""
+    with pytest.raises(ValueError) as exc_info:
+        load_cost_records_from_s3(BUCKET, "does/not/exist.csv")
+
+    assert not isinstance(exc_info.value, ClientError)
+    message = str(exc_info.value)
+    assert BUCKET in message
+    assert "does/not/exist.csv" in message
+
+
+def test_load_cost_records_from_s3_no_credentials_raises_readable_domain_error(monkeypatch):
+    """Missing AWS credentials must surface as a clear domain error, not a raw boto exception (issue #7)."""
+    for var in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("AWS_CONFIG_FILE", "/dev/null")
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", "/dev/null")
+    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
+
+    with pytest.raises(ValueError) as exc_info:
+        load_cost_records_from_s3(BUCKET, KEY)
+
+    assert not isinstance(exc_info.value, NoCredentialsError)
+    assert "credential" in str(exc_info.value).lower()
+
+
+def test_load_cost_records_from_s3_unreachable_endpoint_raises_readable_domain_error(monkeypatch):
+    """An unreachable S3 endpoint must surface as a clear domain error, not a raw boto exception (issue #7)."""
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")
+
+    with pytest.raises(ValueError) as exc_info:
+        load_cost_records_from_s3(BUCKET, KEY, endpoint_url="http://localhost:1")
+
+    assert not isinstance(exc_info.value, EndpointConnectionError)
+    assert "localhost:1" in str(exc_info.value)
+
+
 def test_load_cost_records_from_s3_empty_file_returns_empty_list():
     with mock_aws():
         client = boto3.client("s3", region_name="us-east-1")
@@ -71,6 +111,19 @@ def test_load_cost_dataframe_from_s3_empty_file_returns_empty_dataframe():
         client.put_object(Bucket=BUCKET, Key="empty.csv", Body=header.encode("utf-8"))
         df = load_cost_dataframe_from_s3(BUCKET, "empty.csv")
         assert df.empty
+
+
+def test_load_cost_records_from_s3_with_utf8_bom_loads_same_records_as_without(s3_bucket_with_sample_cur):
+    bom_key = "reports/bom_sample_cur.csv"
+    s3_bucket_with_sample_cur.put_object(
+        Bucket=BUCKET, Key=bom_key, Body=codecs.BOM_UTF8 + SAMPLE_CUR_PATH.read_bytes()
+    )
+
+    records_with_bom = load_cost_records_from_s3(BUCKET, bom_key)
+    records_without_bom = load_cost_records_from_s3(BUCKET, KEY)
+
+    assert len(records_with_bom) > 0
+    assert records_with_bom == records_without_bom
 
 
 def test_ingestion_package_lazily_exposes_s3_loader_functions():

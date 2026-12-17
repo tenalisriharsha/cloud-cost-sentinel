@@ -1,5 +1,7 @@
 # cloud-cost-sentinel
 
+[![CI](https://github.com/tenalisriharsha/cloud-cost-sentinel/actions/workflows/ci.yml/badge.svg)](https://github.com/tenalisriharsha/cloud-cost-sentinel/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 A FinOps sentinel for AWS spend. It ingests AWS Cost and Usage Report (CUR)
 data, detects spending anomalies with statistical methods, forecasts next
 month's spend with Prophet, and sends budget-drift alerts to Slack — with a
@@ -39,13 +41,6 @@ images are captured from the running app and a real `ccs` run by
 
 </details>
 
-## Project Status
-
-This project completed its planned nightly build (Phases 1-5). See
-[PROGRESS.md](PROGRESS.md) for the architecture and phased build history, and
-[DAILY_REPORT.md](DAILY_REPORT.md) for a summary of what was built each
-night, test results, and known limitations.
-
 ## Features
 
 - **Ingestion** — load AWS CUR-format billing data from a local CSV or an S3
@@ -56,9 +51,9 @@ night, test results, and known limitations.
 - **Forecasting** — project daily spend forward with Prophet, and compare
   the forecast total against the configured monthly budget.
 - **Alerting** — format anomaly and budget-drift alerts and post them to
-  Slack, with an in-memory throttle that dedupes repeat alerts within one
-  process (each `ccs` invocation starts with an empty throttle, so it does
-  not dedupe across scheduled runs yet).
+  Slack, with a throttle that dedupes repeat alerts within a TTL window;
+  set `CCS_ALERT_THROTTLE_PATH` to persist that state to disk so scheduled
+  `ccs` runs dedupe across invocations, not just within one process.
 - **CLI** — a single `ccs` command chains ingestion, anomaly detection,
   forecasting, and alerting into one end-to-end run.
 - **Dashboard** — a Streamlit app visualizing daily spend trends with
@@ -94,8 +89,9 @@ default, so alerts are formatted but not actually posted — set
 `CCS_SLACK_WEBHOOK_URL` to send for real). Pass `--anomaly-data` /
 `--forecast-data` to point either step at a different CUR CSV; see
 `ccs --help`. The default fixture paths are relative, so run `ccs` from the
-repository root. A missing or malformed CUR file, or forecast data with
-fewer than 14 days of history, prints `ccs: error: ...` and exits 1.
+repository root. A missing or malformed CUR file, forecast data with fewer
+than 14 days of history, or running `ccs` without the `forecast` extra
+installed, prints `ccs: error: ...` and exits 1.
 
 **Exit codes and alerting.** An alert that's skipped because no webhook is
 configured, or because an `AlertThrottle` already saw it this run, is not a
@@ -167,10 +163,21 @@ forecast_df = load_cost_dataframe("data/sample/sample_cur_forecast.csv")
 # beyond the input history's last day (defaults to Settings.forecast_horizon_days).
 forecast = forecast_daily_costs(forecast_df, periods=30)
 
-# Compares the forecast's total against Settings.monthly_budget_usd.
+# Compares the forecast's total against Settings.monthly_budget_usd,
+# prorated to the forecast's horizon (see below).
 drift = calculate_budget_drift(forecast)
 print(drift.over_budget, drift.drift_usd, drift.drift_pct)
 ```
+
+The forecast period is a rolling window of `Settings.forecast_horizon_days`
+days starting right after the input history's last day — not a calendar
+month. `Settings.monthly_budget_usd` is a flat per-30-day figure, so
+`calculate_budget_drift` scales it by `forecast_horizon_days / 30` before
+comparing it against the horizon's total: a 90-day forecast is checked
+against 3x the monthly budget, a 15-day forecast against half of it, and
+the default 30-day horizon against the monthly figure unchanged.
+`drift.budget_usd` reports this scaled figure (the budget for the forecast
+period being reported), not the raw monthly setting.
 
 `forecast_daily_costs` fits a fresh Prophet model on total daily spend
 (`ds`/`y` shaped, summed across services) and requires at least 14 days of
@@ -194,7 +201,7 @@ from cloud_cost_sentinel.alerting import (
     send_alert,
 )
 
-throttle = AlertThrottle()  # in-memory; create once and reuse across runs
+throttle = AlertThrottle()  # in-memory only; create once and reuse across calls
 
 for anomaly in rolling_anomalies:
     alert = format_anomaly_alert(anomaly)
@@ -206,17 +213,35 @@ if drift.over_budget:
 
 `format_anomaly_alert` and `format_budget_drift_alert` turn an `Anomaly` or
 `BudgetDrift` into a `BudgetAlert` — a formatted message plus a `dedup_key`
-(`service`/`usage_date`/`method` for anomalies, the forecast period for
-budget drift). `send_alert` posts that message to the Slack webhook
+(`service`/`usage_date`/`method` for anomalies, a constant key for budget
+drift since only one monthly-budget forecast is ever in flight). `send_alert`
+posts that message to the Slack webhook
 configured via `CCS_SLACK_WEBHOOK_URL`, returning `False` without making a
 network call if no webhook is configured or if an `AlertThrottle` has
-already seen that `dedup_key` — so the same condition doesn't re-page
-while the throttle is alive. It also returns `False` (and logs a warning)
-if the webhook is unreachable or rejects the message. There's no persistence layer yet, so a throttle only lives as
-long as the process holding it. `slack_sdk` is imported lazily inside
-`send_alert`, so formatting and throttling work without the `alerts` extra
-installed; pass a `webhook_client` directly to `send_alert` to test against
-a fake client instead of a real Slack workspace (see `tests/test_slack.py`).
+already seen that `dedup_key` within its TTL — so the same condition
+doesn't re-page on every run. It also returns `False` (and logs a warning)
+if the webhook is unreachable or rejects the message. `slack_sdk` is
+imported lazily inside `send_alert`, so formatting and throttling work
+without the `alerts` extra installed; pass a `webhook_client` directly to
+`send_alert` to test against a fake client instead of a real Slack
+workspace (see `tests/test_slack.py`).
+
+By default `AlertThrottle()` keeps its dedup state in memory, so it only
+dedupes within the process that holds it — fine for a single script, but a
+scheduled `ccs` run starts a new process every time, so a fresh in-memory
+throttle re-pages on every invocation. Pass `path=...` (or set
+`CCS_ALERT_THROTTLE_PATH`, which `run_pipeline`/`ccs` read automatically) to
+persist the dedup keys and their last-sent timestamps as JSON, so separate
+runs that point at the same file share throttle state:
+
+```python
+throttle = AlertThrottle(path="/var/lib/ccs/alert_throttle.json")
+```
+
+A key stops being throttled once `ttl_seconds` have passed since it was
+last sent (default 86400, i.e. 24h; override via the constructor or
+`CCS_ALERT_THROTTLE_TTL_SECONDS`), so a persistent condition still re-pages
+eventually instead of being silenced forever.
 
 ### CLI
 
@@ -273,8 +298,14 @@ src/cloud_cost_sentinel/
   dashboard/                # Streamlit app visualizing the same pipeline
 data/sample/               # sample CUR data used by tests and local runs
 tests/                      # pytest suite
-.github/workflows/         # CI: lint (ruff) + test (pytest) on push/PR
+.github/workflows/         # CI: lint (ruff) + test (pytest) against pinned deps, plus a min-versions job
+constraints.txt            # pinned dependency versions installed by the main CI job
+constraints-min.txt        # core dependencies pinned to the floors declared in pyproject.toml
 ```
+
+## Status
+
+Complete at version 0.1. The phase-by-phase build history is in [PROGRESS.md](PROGRESS.md) and known limitations and ideas for next steps are in [DAILY_REPORT.md](DAILY_REPORT.md).
 
 ## License
 

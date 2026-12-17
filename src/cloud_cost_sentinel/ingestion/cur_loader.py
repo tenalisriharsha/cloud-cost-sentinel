@@ -13,6 +13,7 @@ from typing import Iterable
 
 import pandas as pd
 from dateutil import parser as date_parser
+from pydantic import ValidationError
 
 from cloud_cost_sentinel.models import CostRecord
 
@@ -49,14 +50,21 @@ def parse_cur_rows(fieldnames: Iterable[str] | None, rows: Iterable[dict[str, st
             mapped["usage_date"] = date_parser.isoparse(mapped["usage_date"]).date()
         except ValueError as exc:
             raise ValueError(f"CUR row on line {line_number} has an invalid usage date: {exc}") from exc
-        records.append(CostRecord(**mapped))
+        try:
+            mapped["unblended_cost"] = float(mapped["unblended_cost"])
+        except ValueError as exc:
+            raise ValueError(f"CUR row on line {line_number} has an invalid unblended cost: {exc}") from exc
+        try:
+            records.append(CostRecord(**mapped))
+        except ValidationError as exc:
+            raise ValueError(f"CUR row on line {line_number} is invalid: {exc}") from exc
     return records
 
 
 def load_cost_records(path: str | Path) -> list[CostRecord]:
     """Parse a CUR-format CSV file into a list of validated ``CostRecord``."""
     csv_path = Path(path)
-    with csv_path.open(newline="", encoding="utf-8") as fh:
+    with csv_path.open(newline="", encoding="utf-8-sig") as fh:
         reader = csv.DictReader(fh)
         return parse_cur_rows(reader.fieldnames, reader)
 
