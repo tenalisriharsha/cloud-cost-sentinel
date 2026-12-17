@@ -19,7 +19,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-forecast = ["prophet>=1.1"]
+# cmdstanpy 2.x needs a newer pydantic than the declared floor (pydantic>=2.7)
+forecast = ["prophet>=1.1", "cmdstanpy<2"]
 alerts = ["slack-sdk>=3.27"]
 dashboard = ["streamlit>=1.49", "plotly>=5.22"]
 aws = ["boto3>=1.34"]
