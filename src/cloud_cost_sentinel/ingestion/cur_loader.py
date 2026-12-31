@@ -42,8 +42,9 @@ def parse_cur_rows(fieldnames: Iterable[str] | None, rows: Iterable[dict[str, st
     # Data rows start on line 2, after the header.
     for line_number, row in enumerate(rows, start=2):
         mapped = {CUR_COLUMN_MAP[key]: value for key, value in row.items() if key in CUR_COLUMN_MAP}
-        # csv.DictReader fills missing trailing fields with None.
-        empty_columns = sorted(key for key in CUR_COLUMN_MAP if row.get(key) is None)
+        # csv.DictReader fills missing trailing fields with None; a present
+        # column can still be a blank string.
+        empty_columns = sorted(key for key in CUR_COLUMN_MAP if row.get(key) is None or not str(row.get(key)).strip())
         if empty_columns:
             raise ValueError(f"CUR row on line {line_number} is missing values for: {empty_columns}")
         try:
