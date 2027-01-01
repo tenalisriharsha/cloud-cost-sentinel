@@ -131,7 +131,9 @@ def test_forecast_daily_costs_tracks_upward_trend():
 
 def test_calculate_budget_drift_flags_over_budget():
     forecast = _forecast_points(days=10)  # 10 * 100 = 1000
-    settings = Settings(monthly_budget_usd=800.0)
+    # The budget is prorated to the 10 days actually forecast, so a $2,400
+    # monthly budget covers 2400 * 10 / 30 = $800 of this window.
+    settings = Settings(monthly_budget_usd=2400.0)
 
     drift = calculate_budget_drift(forecast, settings=settings)
 
@@ -146,12 +148,28 @@ def test_calculate_budget_drift_flags_over_budget():
 
 def test_calculate_budget_drift_flags_under_budget():
     forecast = _forecast_points(days=10)  # 10 * 100 = 1000
-    settings = Settings(monthly_budget_usd=2000.0)
+    # Prorated to the 10 forecast days: 6000 * 10 / 30 = $2,000 of budget.
+    settings = Settings(monthly_budget_usd=6000.0)
 
     drift = calculate_budget_drift(forecast, settings=settings)
 
     assert drift.drift_usd == pytest.approx(-1000.0)
     assert drift.drift_pct == pytest.approx(-50.0)
+    assert drift.over_budget is False
+
+
+def test_calculate_budget_drift_prorates_by_forecast_length_not_configured_horizon():
+    # Issue: the budget must cover the days it is compared against. When a
+    # caller asks for 10 periods while the configured horizon is 30 days,
+    # prorating by the horizon would compare 10 days of spend against a full
+    # month of budget and report a healthy run as massively under budget.
+    forecast = _forecast_points(days=10)  # 10 * 100 = 1000
+    settings = Settings(monthly_budget_usd=3000.0, forecast_horizon_days=30)
+
+    drift = calculate_budget_drift(forecast, settings=settings)
+
+    assert drift.budget_usd == pytest.approx(1000.0)  # 3000 * 10 / 30
+    assert drift.drift_usd == pytest.approx(0.0)
     assert drift.over_budget is False
 
 

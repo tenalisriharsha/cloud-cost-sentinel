@@ -99,22 +99,28 @@ def calculate_budget_drift(
     settings: Settings | None = None,
 ) -> BudgetDrift:
     """Compare a forecast's total spend against ``Settings.monthly_budget_usd``,
-    prorated to the forecast horizon.
+    prorated to the forecast's own length.
 
     ``monthly_budget_usd`` is a flat per-30-day figure, but the forecast
-    itself is a rolling window of ``Settings.forecast_horizon_days`` days
-    from the last historical day, not a calendar month. Comparing the
-    horizon's full total directly against the monthly figure overstates
-    drift for any horizon longer than 30 days (and understates it for any
-    horizon shorter than 30 days), so the budget is scaled by
-    ``forecast_horizon_days / DAYS_PER_MONTH`` before comparison.
+    itself is a rolling window of days from the last historical day, not a
+    calendar month. Comparing the window's full total directly against the
+    monthly figure overstates drift for any window longer than 30 days (and
+    understates it for any window shorter than 30 days), so the budget is
+    scaled by ``len(forecast) / DAYS_PER_MONTH`` before comparison.
+
+    The scaling uses the number of days actually forecast, not
+    ``Settings.forecast_horizon_days``: a caller may request fewer or more
+    periods than the configured horizon, and the budget must cover exactly
+    the days it is being compared against. Using the configured horizon
+    instead would compare N days of spend against a budget for a different
+    number of days whenever the two disagree.
     """
     if not forecast:
         raise ValueError("Cannot calculate budget drift from an empty forecast.")
 
     resolved_settings = settings or get_settings()
     budget = resolved_settings.monthly_budget_usd * (
-        resolved_settings.forecast_horizon_days / DAYS_PER_MONTH
+        len(forecast) / DAYS_PER_MONTH
     )
     total = sum(point.forecast_cost for point in forecast)
     drift = total - budget
